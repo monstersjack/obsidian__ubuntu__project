@@ -49,6 +49,8 @@
 
 #### 1.2 本课题的 S 版结构图
 
+下图为原版。[[#9.1 改进后的 PointNeXt-S 双层 ECA 网络|查看双层改进图]]
+
 图里的 N 是输入点数。假设一次送入 8192 个点，每个点带 4 个数，图上就写成 8192 × 4。一路向下读，先看左边的数字怎样从 8192 减到 32，再回到 8192。右边的数字表示每个点带着多少个特征值。
 
 ```mermaid
@@ -71,9 +73,9 @@ flowchart TD
     classDef enc fill:#dbeafe,stroke:#2563eb,color:#172554
     classDef dec fill:#dcfce7,stroke:#16a34a,color:#14532d
     classDef change fill:#fef3c7,stroke:#d97706,color:#78350f
-    class B,D,E,F enc
+    class B,C,D,E,F enc
     class G,H,I,J dec
-    class C change
+    
 ```
 
 #### 1.3 为什么讲义和项目的数字不同
@@ -126,7 +128,7 @@ flowchart TD
 > $$
 > f_i^{(0)}=W[x_i,y_i,z_i,h_i]^\top+b,\qquad W\in\mathbb{R}^{32\times4}
 > $$
-> 
+>
 > 上面的公式只表示一件事，每个新特征都是把原来 4 个数分别乘上学到的权重，再加起来并加上偏置。算完以后保留一份给解码器，另一份传给 SA1。[Stem 源码](https://github.com/guochengqian/openpoints/blob/db31e0d/models/backbone/pointnext.py#L109)
 
 ### 03 SA 如何从邻域提取形状
@@ -232,7 +234,7 @@ flowchart TD
 > w_i=\frac{1/(d_i+\varepsilon)}{\sum_{j=1}^{3}1/(d_j+\varepsilon)},\qquad
 > \hat f(P)=\sum_{i=1}^3 w_i f_i
 > $$
-> 
+>
 > 忽略极小的防零项，距离倒数为 20、10、5，归一化权重为 $4/7,2/7,1/7$。因此 $\hat f(P)=(4\times0.8+2\times0.4+0.2)/7=0.60$。同样的权重可用于该点所有通道。[三近邻插值源码](https://github.com/guochengqian/openpoints/blob/db31e0d/models/layers/upsampling.py#L84)
 
 #### 5.2 跳跃连接如何找回位置细节
@@ -366,12 +368,12 @@ flowchart TD
 > \end{aligned}
 > $$
 
-| 运算 | 汇总或比较的对象 | 容易混淆的地方 |
-|---|---|---|
-| SA 的最大池化 | 一个中心点周围的若干邻点 | 每个位置分别算局部特征 |
-| ECA 的平均池化 | 当前样本里全部 2048 个中心 | 每个通道只剩一个摘要值 |
-| ECA 的一维卷积 | 摘要向量中相邻的通道编号 | 核宽 3 指三个相邻通道 |
-| 最后乘权重 | 原特征中的每个点 | 同一样本里同一通道共用一个权重 |
+| 运算        | 汇总或比较的对象         | 容易混淆的地方         |
+| --------- | ---------------- | --------------- |
+| SA 的最大池化  | 一个中心点周围的若干邻点     | 每个位置分别算局部特征     |
+| ECA 的平均池化 | 当前样本里全部 2048 个中心 | 每个通道只剩一个摘要值     |
+| ECA 的一维卷积 | 摘要向量中相邻的通道编号     | 核宽 3 指三个相邻通道    |
+| 最后乘权重     | 原特征中的每个点         | 同一样本里同一通道共用一个权重 |
 
 #### 8.3 手算一次 ECA
 
@@ -395,10 +397,9 @@ Sigmoid 的权重介于 0 和 1。假设另一个通道权重只有 0.10，原�
 
 #### 8.4 点云版 PyTorch 代码
 
-
 > [!example]- 实现时再看点云版代码
 > 以下教学片段约定特征按 `[B, C, N]` 排列，每个样本有相同数量的有效点。变长批次若使用无效填充，应以有效点掩码计算均值。
-> 
+>
 > ```python
 > import torch
 > from torch import nn
@@ -417,59 +418,76 @@ Sigmoid 的权重介于 0 和 1。假设另一个通道权重只有 0.10，原�
 >         # 转回每个通道一个权重，广播给该通道的全部点
 >         return features * weights.transpose(1, 2)
 > ```
-> 
+>
 > 核宽为 3 且关闭偏置时，参数量为 $1\times1\times3=3$。这三个参数在 64 个通道位置共享，每个样本仍会产生 64 个动态权重。实际时延还包括全局平均、读写和逐元素乘法。
 
 ### 09 改进网络的接入位置
 
-#### 9.1 第一次改模型，先只加 ECA
+#### 9.1 改进后的 PointNeXt-S 双层 ECA 网络
 
-
-> [!example]- 实现时再看接入位置和检查方法
-> 在 OpenPoints 的 `PointNextEncoder.forward_seg_feat` 里，`encoder[0]` 是 Stem，`encoder[1]` 是 SA1。把注意力放在 SA1 计算之后、将特征放进列表之前。这样 SA2 和解码器的跳连都能读到同一份加权特征。[编码器执行顺序](https://github.com/guochengqian/openpoints/blob/db31e0d/models/backbone/pointnext.py#L416)
-> 
-> ```python
-> # 在 PointNextEncoder 的 __init__ 中注册一次
-> self.sa1_attention = PointECA()
-> 
-> # 在 forward_seg_feat 中，用以下循环替换原先的逐级循环
-> # p 和 f 已由原有输入处理分别初始化为坐标列表和特征列表
-> for stage_index, stage in enumerate(self.encoder):
->     next_points, next_features = stage([p[-1], f[-1]])
->     if stage_index == 1:
->         next_features = self.sa1_attention(next_features)
->     p.append(next_points)
->     f.append(next_features)
-> # 沿用原函数的 return p, f
-> ```
-> 
-> 这是两个位置的修改示意。批次为 2 时，在 SA1 加权前后都应读到 `[2, 64, 2048]`，最终 logits 应为 `[2, 2, 8192]`。调试时先核对输入点数、输入的四个通道和输出类别，再检查反向传播后 `channel_conv.weight.grad` 是否有有效值。
-
-#### 9.2 把 MSG 和 ECA 放到一起
-
-**先让 MSG 决定能看到多大范围，再让 ECA 调整各列信息的比重。** 两项改动都集中在第一层。为了看清各自的作用，实验时分别测试原版、只加 ECA、只加 MSG、两者都加。
+黄色为新增模块，虚线为跳跃连接。两个模块参数独立，均在原有 SA 残差相加与激活完成之后、保存跳跃连接之前执行。本轮不加入 MSG。
 
 ```mermaid
 flowchart TD
-    X["Stem　8192 × 32"] --> F["共享 FPS"]
-    F --> A["小半径邻域特征"]
-    F --> B["大半径邻域特征"]
-    A --> C["拼接、投影、残差相加和激活"]
-    B --> C
-    F -.->|"中心特征投影"| C
-    C --> E["ECA　对 64 个通道加权"]
-    E --> S["SA2 → SA3 → SA4"]
-    S --> D["第 1、2 次 FP"]
-    D --> P["第 3 次 FP"]
-    E -.->|"同分辨率跳连"| P
-    P --> T["第 4 次 FP 与分割头"]
-    classDef added fill:#fef3c7,stroke:#b45309,color:#78350f
-    class A,B,E added
+    A["输入 8192 × 4"] --> B["Stem 8192 × 32"]
+    B --> C["SA1　2048 × 64"]
+    C --> X["ECA-1 调整 64 个通道"]
+    X --> D["SA2　512 × 128"]
+    D --> Y["ECA-2 调整 128 个通道"]
+    Y --> E["SA3　128 × 256"]
+    E --> F["SA4　32 × 512"]
+    F --> G["第 1 次 FP　128 × 256"]
+    G --> H["第 2 次 FP　512 × 128"]
+    H --> I["第 3 次 FP　2048 × 64"]
+    I --> J["第 4 次 FP　8192 × 32"]
+    E -.-> G
+    Y -.-> H
+    X -.-> I
+    B -.-> J
+    J --> K["SegHead　8192 × 2"]
+    K --> L["每个点一个标签：地面或侧边界"]
+    classDef enc fill:#dbeafe,stroke:#2563eb,color:#172554
+    classDef dec fill:#dcfce7,stroke:#16a34a,color:#14532d
+    classDef change fill:#fef3c7,stroke:#d97706,color:#78350f
+    class B,C,D,E,F enc
+    class G,H,I,J dec
+    class X,Y change
 ```
 
-图中只展开 SA1 相关的跳连。ECA 放在投影后，权重作用于已经混合的 64 个通道。若移到两个尺度刚拼接的位置，通道仍按分支排列，实验应把这一位置变化单独记录。
+#### 9.2 为什么加两次
 
-#### 9.3 进一步研究逐点尺度选择
+雷达扫到盆底时，一小块凸起的泥土也可能像盆沿。第一层能看到局部高度变化，第二层能结合更大范围的盆壁轮廓。两层提取的特征不同，所以各自计算一次权重。
+
+| 位置 | 输出送往 | 希望解决的问题 |
+|---|---|---|
+| SA1 后的 ECA-1 | SA2 和第 3 次解码 | 保留盆底附近的几何细节，减少把盆沿漏分为地面的情况 |
+| SA2 后的 ECA-2 | SA3 和第 2 次解码 | 利用更大范围的轮廓，减少把地面起伏误分为道路边界的情况 |
+
+#### 9.3 带通道注意力的集合抽象模块
+
+```mermaid
+flowchart TD
+    A["原有 SA：选代表点、找邻居、提取并汇总特征"] --> B["残差相加与激活"]
+    B --> C["沿点的方向对每列求平均"]
+    C --> D["一维卷积比较相邻特征列"]
+    D --> E["Sigmoid 为每列生成一个权重"]
+    E --> F["原特征逐列乘以权重"]
+    B --> F
+    F --> G["下一层编码器"]
+    F --> H["对应的解码层"]
+    classDef gate fill:#fef3c7,stroke:#d97706,color:#78350f
+    class C,D,E,F gate
+```
+
+第一层对 2048 个点的 64 列特征计算 64 个权重，第二层对 512 个点的 128 列特征重新计算 128 个权重。点的位置和数量保持不变。同一帧内每列共用一个权重，无法恢复雷达没有扫到的点。
+
+#### 9.4 开题报告中的拟改进点
+
+针对蓝莓大棚中盆栽底沿与地面交界处容易混淆的问题，本研究拟在 PointNeXt-S 前两级集合抽象模块后分别引入独立的 ECA 通道注意力模块，对局部几何细节和较大范围的轮廓特征分层加权。加权结果同时传入后续编码层和对应解码层。通过比较不同接入位置下的边界识别效果、导航线有效率及实车横向跟踪误差，验证双层加权对行间导航的作用。
+
+研究重点是 [ECA](https://arxiv.org/abs/1910.03151) 在 [PointNeXt-S](https://github.com/guochengqian/PointNeXt/blob/master/cfgs/s3dis/pointnext-s.yaml) 中的接入位置及其导航效果。以上作用尚待实测。
+
+#### 9.5 备选研究：逐点尺度选择
 
 如果在近处小球提取的轮廓更准确、远处大球产生的断边更少，可以试验让每个中心点单独选择两路的比例。
 
@@ -491,18 +509,16 @@ $$
 
 ### 10 从分割结果验证到小车导航
 
-#### 10.1 哪一处改进值得保留
+#### 10.1 双层 ECA 是否比单层更有效
 
-每次只改变一个条件，才能看出哪一步有用。四组实验使用相同的数据、训练轮数和导航线提取方法。分组与 [[蓝莓大棚行间导航的PointNeXt-S开题实验设计]] 一致。
-
-| 组别 | SA1 分组 | SA1 输出后 | 对照问题 |
+| 组别 | SA1 后 | SA2 后 | 主要对比 |
 |---|---|---|---|
-| A | 单尺度 | 原始输出 | 原始模型在哪些场景出错？ |
-| B | 单尺度 | ECA | B 对 A，通道加权能否减少误分？ |
-| C | 双尺度 MSG | 原始输出 | C 对 A，大邻域能否补充稀疏结构？ |
-| D | 双尺度 MSG | ECA | D 对 C，加入注意力还带来多少收益？ |
+| A 原版 | 无 | 无 | 基准误差 |
+| B | ECA | 无 | 相对 A 的边界漏检率 |
+| C | 无 | ECA | 相对 A 的边界误检率 |
+| D | ECA | ECA | 与 A、B、C 分别比较 |
 
-先比较 A 和 B，看单独加入 ECA 有没有帮助。再比较 A 和 C，看 MSG 能否减少远处断边。最后比较 C 和 D，看用了 MSG 后再加 ECA 是否值得。每组重复训练几次，如果差距小于重复训练本身的波动，就暂时不能说改进有效。
+固定数据划分、训练预算、拟合方法和 RPP 参数。四组均记录边界精确率与召回率、中心线误差、实车跟踪误差和推理耗时。按通道重复实验，若双层与最佳单层的差距小于重复训练的波动，暂不认定双层更优。
 
 #### 10.2 一处边界误差怎样传到中心线
 
@@ -557,7 +573,7 @@ $$
 | 为什么官方 S 版没有额外橙色块 | [PointNextEncoder](https://github.com/guochengqian/openpoints/blob/db31e0d/models/backbone/pointnext.py#L291) | `_make_enc` 与每级块数 |
 | 插值与跳连怎样汇合 | [FeaturePropogation](https://github.com/guochengqian/openpoints/blob/db31e0d/models/backbone/pointnext.py#L161) | 按源码拼写查找，关注 `three_interpolation` 和 `torch.cat` |
 | 网络怎样串起编码器、解码器和分类头 | [BaseSeg](https://github.com/guochengqian/openpoints/blob/db31e0d/models/segmentation/base_seg.py#L13) | `forward` 和 `SegHead` |
-| 加入 ECA 时改哪段 | [forward_seg_feat](https://github.com/guochengqian/openpoints/blob/db31e0d/models/backbone/pointnext.py#L416) | SA1 之后、保存特征列表之前 |
+| 加入 ECA 时改哪段 | [forward_seg_feat](https://github.com/guochengqian/openpoints/blob/db31e0d/models/backbone/pointnext.py#L416) | SA1、SA2 各自输出后、保存特征列表之前 |
 
 > [!summary] 可以用来做组会汇报的一段话
-> 小车用激光雷达扫描蓝莓通道。PointNeXt-S 先观察每个点附近的形状，再结合更大范围的作物行结构，判断哪些点属于地面、哪些点能用来确定道路边界。针对远处点云稀疏的问题，我计划让模型同时观察大小两个范围，再用 ECA 调整不同特征的比重。最后通过实车实验检查边界是否更连续、导航线是否更准确、小车是否走得更稳。
+> 小车用激光雷达扫描蓝莓通道。PointNeXt-S 先观察每个点附近的形状，再结合更大范围的作物行结构，判断哪些点属于地面、哪些点能用来确定道路边界。我计划在前两级分别加入 ECA，先调整局部细节特征，再调整更大范围的轮廓特征。最后通过实车实验检查边界是否更连续、导航线是否更准确、小车是否走得更稳。
