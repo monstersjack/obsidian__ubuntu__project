@@ -6,7 +6,7 @@
 
 ### PointNeXt 点云语义分割网络详解与 MSG、ECA 模块改进
 
-![PointNeXt 系列网络结构图](assets/PointNeXt网络结构原图.jpg)
+![PointNeXt 系列网络结构图](PointNeXt网络结构原图.jpg)
 
 *图 1　取自《PointNeXt点云语义分割详解(1)》第 1 页。对照 [PointNeXt 原论文第 4 页图 2](https://arxiv.org/pdf/2206.04670#page=4) 和 [第 5 页模型规格](https://arxiv.org/pdf/2206.04670#page=5) 阅读。*
 
